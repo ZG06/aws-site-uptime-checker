@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/aws/aws-secretsmanager-caching-go/v2/secretcache"
@@ -13,11 +14,11 @@ type dbCredentials struct {
 	Password string `json:"password"`
 }
 
-func fetchCredentials(secretARN string) (dbCredentials, error) {
+func fetchCredentials(ctx context.Context, secretARN string) (dbCredentials, error) {
 
 	var creds dbCredentials
 
-	result, err := secretCache.GetSecretString(secretARN)
+	result, err := secretCache.GetSecretStringWithContext(ctx, secretARN)
 	if err != nil {
 		return creds, err
 	}

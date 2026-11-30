@@ -1,15 +1,20 @@
 package main
 
 import (
+	"ZG06/site-uptime-checker/db"
+	"ZG06/site-uptime-checker/notify"
 	"ZG06/site-uptime-checker/urlparser"
 	"context"
 	"flag"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"text/tabwriter"
 	"time"
 )
@@ -43,11 +48,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	filePath := flag.String("f", "", "a data file containing target URLs")
 	methodFlag := flag.String("m", "GET", "specifies an HTTP request method to check the URLs (HEAD/GET)")
 	concurrency := flag.Int("c", 10, fmt.Sprintf("maximum number of concurrent HTTP checks (1-%d)", maxConcurrency))
 	timeout := flag.Int("t", 5, fmt.Sprintf("timeout for HTTP requests in seconds (1-%d)", maxTimeout))
 	bucketKey := flag.String("key", "", "key for AWS S3 bucket")
+	checkInterval := flag.Duration("interval", 5*time.Minute, "interval between uptime checks")
+	reportInterval := flag.Duration("report-interval", 24*time.Hour, "interval between daily SNS reports")
 
 	flag.Parse()
 
@@ -68,23 +78,31 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Exit if neither a local file nor a remote bucket are specified.
-	if *filePath != "" && config.S3_BUCKET != "" {
-		fmt.Println("Cannot specify both local file (-f) and S3 bucket (-bucket)")
+	// Exit if both a file path and a bucket key were provided.
+	if *filePath == "" && *bucketKey == "" {
+		fmt.Println("Must specify -key when not using -f")
 		os.Exit(1)
 	}
 
-	// Exit if both a local file and a remote bucket are specified.
-	if *filePath == "" && config.S3_BUCKET == "" {
-		fmt.Println("Must specify either a local file (-f) or an S3 bucket (-bucket)")
+	// Exit if interval between checks is <= 0
+	if *checkInterval <= 0 {
+		fmt.Println("Check interval (-interval) must be greater than 0")
 		os.Exit(1)
 	}
 
-	// Exit if bucket key is not specified.
-	if config.S3_BUCKET != "" && *bucketKey == "" {
-		fmt.Println("Must specify -key when using -bucket")
+	// Exit if interval between reports is <= 0
+	if *reportInterval <= 0 {
+		fmt.Println("Report interval (-report-interval) must be greater than 0")
 		os.Exit(1)
 	}
+
+	store, err := db.Connect(ctx, config.DB_HOST, config.DB_NAME, config.DB_PORT, config.DB_SECRET_ARN)
+	if err != nil {
+		fmt.Printf("Couldn't connect to the database: %v\n", err)
+		os.Exit(1)
+	}
+
+	defer store.Close()
 
 	var data []byte
 
@@ -93,7 +111,7 @@ func main() {
 		data, err = urlparser.ReadFile(*filePath)
 	} else {
 		// Otherwise, read from the provided S3 bucket.
-		data, err = urlparser.FetchS3Data(context.Background(), config.S3_BUCKET, *bucketKey)
+		data, err = urlparser.FetchS3Data(ctx, config.S3_BUCKET, *bucketKey)
 	}
 
 	if err != nil {
@@ -107,74 +125,39 @@ func main() {
 		os.Exit(1)
 	}
 
-	var results = make(chan Result, len(urls))
-
-	var wg sync.WaitGroup
-
-	// Create a semaphore channel to allocate N 0-byte slots
-	// to only allow N goroutines at a time.
-	var sem = make(chan struct{}, *concurrency)
-
 	// Create a custom http client with the specified timeout
 	client := &http.Client{
 		Timeout: time.Duration(*timeout) * time.Second,
 	}
 
-	// Spawn worker goroutines.
-	for _, url := range urls {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	runCheckCycle(ctx, store, urls, client, method, *concurrency)
 
-			// Acquire slot (blocks until space is available).
-			sem <- struct{}{}
-			// Release slot at the end of the goroutine.
-			// Using this instead of just <-sem under checkURL, because it's guaranteed
-			// to run, even if checkURL panics.
-			defer func() { <-sem }()
+	checkTicker := time.NewTicker(*checkInterval)
+	defer checkTicker.Stop()
 
-			results <- checkURL(url, method, client)
-		}()
-	}
+	reportTicker := time.NewTicker(*reportInterval)
+	defer reportTicker.Stop()
 
-	// Close goroutines
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
-
-	var finalResults []Result
-	for res := range results {
-		finalResults = append(finalResults, res)
-	}
-
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-
-	fmt.Fprintln(w, "URL\tSTATUS\tLATENCY\tERROR")
-	fmt.Fprintln(w, "---\t------\t-------\t-----")
-
-	for _, res := range finalResults {
-		statusStr := fmt.Sprintf("%d", res.StatusCode)
-		errStr := "OK"
-
-		if res.Err != nil {
-			statusStr = "N/A"
-			errStr = res.Err.Error()
+	for {
+		select {
+		case <-checkTicker.C:
+			runCheckCycle(ctx, store, urls, client, method, *concurrency)
+		case <-reportTicker.C:
+			runDailyReport(ctx, store, config.SNS_TOPIC_ARN)
+		case <-ctx.Done():
+			log.Println("Shutting down gracefully...")
+			return
 		}
-
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", res.URL, statusStr, res.Latency, errStr)
 	}
-
-	w.Flush()
 }
 
-func checkURL(url, method string, client *http.Client) Result {
+func checkURL(ctx context.Context, url, method string, client *http.Client) Result {
 	var result Result
 	// Save
 	result.URL = url
 
 	// Create a request with the specified method
-	req, err := http.NewRequest(method, url, nil)
+	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
 		result.Err = err
 		return result
@@ -223,4 +206,106 @@ func loadConfig() (Config, error) {
 	}
 
 	return config, nil
+}
+
+func toCheckRecords(results []Result, checkedAt time.Time) []db.CheckRecord {
+	records := make([]db.CheckRecord, 0, len(results))
+
+	for _, r := range results {
+		var errMsg string
+		if r.Err != nil {
+			errMsg = r.Err.Error()
+		}
+
+		records = append(records, db.CheckRecord{
+			URL:        r.URL,
+			StatusCode: r.StatusCode,
+			LatencyMs:  r.Latency.Milliseconds(),
+			IsUp:       r.Err == nil && r.StatusCode >= 200 && r.StatusCode < 400,
+			ErrMsg:     errMsg,
+			CheckedAt:  checkedAt,
+		})
+	}
+
+	return records
+}
+
+func runCheckCycle(ctx context.Context, store *db.Store, urls []string, client *http.Client, method string, concurrency int) {
+	var results = make(chan Result, len(urls))
+
+	var wg sync.WaitGroup
+
+	// Create a semaphore channel to allocate N 0-byte slots
+	// to only allow N goroutines at a time.
+	var sem = make(chan struct{}, concurrency)
+
+	// Spawn worker goroutines.
+	for _, url := range urls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+
+			// Acquire slot (blocks until space is available).
+			sem <- struct{}{}
+			// Release slot at the end of the goroutine.
+			// Using this instead of just <-sem under checkURL, because it's guaranteed
+			// to run, even if checkURL panics.
+			defer func() { <-sem }()
+
+			results <- checkURL(ctx, url, method, client)
+		}()
+	}
+
+	// Close goroutines
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	var finalResults []Result
+	for res := range results {
+		finalResults = append(finalResults, res)
+	}
+
+	records := toCheckRecords(finalResults, time.Now().UTC())
+
+	err := store.InsertResults(ctx, records)
+	if err != nil {
+		log.Print(err)
+	}
+
+	//----------
+
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
+
+	fmt.Fprintln(w, "URL\tSTATUS\tLATENCY\tERROR")
+	fmt.Fprintln(w, "---\t------\t-------\t-----")
+
+	for _, res := range finalResults {
+		statusStr := fmt.Sprintf("%d", res.StatusCode)
+		errStr := "OK"
+
+		if res.Err != nil {
+			statusStr = "N/A"
+			errStr = res.Err.Error()
+		}
+
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", res.URL, statusStr, res.Latency, errStr)
+	}
+
+	w.Flush()
+}
+
+func runDailyReport(ctx context.Context, store *db.Store, topicARN string) {
+	report, err := store.GetDailySummary(ctx)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+
+	err = notify.PublishDailyReport(ctx, topicARN, report)
+	if err != nil {
+		log.Print(err)
+		return
+	}
 }

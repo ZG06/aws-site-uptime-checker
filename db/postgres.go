@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"time"
 
 	_ "github.com/lib/pq"
@@ -33,9 +34,14 @@ type DailySummary struct {
 }
 
 func Connect(ctx context.Context, dbHost, dbName, dbPort, secretARN string) (*Store, error) {
-	creds, err := fetchCredentials(secretARN)
+	creds, err := fetchCredentials(ctx, secretARN)
 	if err != nil {
 		return nil, fmt.Errorf("Couldn't fetch RDS credentials: %w", err)
+	}
+
+	sslMode := os.Getenv("DB_SSLMODE")
+	if sslMode == "" {
+		sslMode = "require"
 	}
 
 	dsn := &url.URL{
@@ -43,13 +49,16 @@ func Connect(ctx context.Context, dbHost, dbName, dbPort, secretARN string) (*St
 		User:     url.UserPassword(creds.Username, creds.Password),
 		Host:     net.JoinHostPort(dbHost, dbPort),
 		Path:     dbName,
-		RawQuery: "sslmode=require",
+		RawQuery: fmt.Sprintf("sslmode=%s", sslMode),
 	}
 
 	db, err := sql.Open("postgres", dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("error connecting to the database: %w", err)
 	}
+
+	db.SetMaxOpenConns(10)
+	db.SetConnMaxIdleTime(5 * time.Minute)
 
 	err = db.PingContext(ctx)
 	if err != nil {
