@@ -41,7 +41,8 @@ resource "aws_instance" "ec2_instance" {
       -e DB_NAME="${aws_db_instance.postgres_db.db_name}" \
       -e DB_SECRET_ARN="${aws_db_instance.postgres_db.master_user_secret[0].secret_arn}" \
       -e SNS_TOPIC_ARN="${aws_sns_topic.daily_report.arn}" \
-      ${aws_ecr_repository.ecr_repo.repository_url}:latest
+      ${aws_ecr_repository.ecr_repo.repository_url}:latest \
+      -key urls.json
   EOF
 
   tags = {

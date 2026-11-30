@@ -33,7 +33,7 @@ func ParseJSON(js []byte) ([]string, error) {
 func FetchS3Data(ctx context.Context, bucket, key string) ([]byte, error) {
 	// Load AWS region and credentials.
 	cfg, err := config.LoadDefaultConfig(ctx,
-		config.WithRegion("eu-central-1"),
+		config.WithRegion("us-east-1"),
 	)
 	if err != nil {
 		return nil, err
