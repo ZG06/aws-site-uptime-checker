@@ -28,6 +28,12 @@ variable "project_name" {
   default     = "uptime-checker"
 }
 
+variable "bucket_name" {
+  description = "S3 bucket name used to store urls.json file"
+  type = string
+  default = "url-storage-bucket"
+}
+
 variable "vpc_cidr" {
   description = "CIDR block for the VPC"
   type        = string

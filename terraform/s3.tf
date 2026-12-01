@@ -1,10 +1,10 @@
 # S3 bucket for URLs
 resource "aws_s3_bucket" "url_storage_bucket" {
-  bucket        = "${var.project_name}-url-storage-bucket"
+  bucket        = "${var.project_name}-${var.bucket_name}"
   force_destroy = true # Allow terraform to destroy the bucket even with files inside
 
   tags = {
-    Name = "${var.project_name}-url-storage-bucket"
+    Name = "${var.project_name}-${var.bucket_name}"
   }
 }
 
