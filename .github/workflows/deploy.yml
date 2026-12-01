@@ -4,8 +4,14 @@ on:
   push:
     branches:
       - main
-  # Enable manual dispatch via gh CLI
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
 
 jobs:
   build-and-deploy:
@@ -16,7 +22,7 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v7
 
-      # Step 2: Setup Go & Run Unit Tests
+      # Step 2: Setup Go, Run Unit Tests & Verify Docker Build
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
@@ -25,78 +31,58 @@ jobs:
       - name: Run Go Tests
         run: go test -v ./...
 
-      # Step 3: Authenticate with AWS ECR
-      - name: Configure AWS Credentials
+      - name: Verify Docker Build
+        run: docker build -t uptime-checker:pr-check .
+
+       # Step 3: Authenticate with OIDC
+      - name: Configure AWS Credentials using OIDC
+        if: github.ref == 'refs/heads/main'
         uses: aws-actions/configure-aws-credentials@v6
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: eu-central-1
+          aws-region: us-east-1
+          role-to-assume: ${{ secrets.AWS_IAM_ROLE }}
 
       - name: Login to Amazon ECR
+        if: github.ref == 'refs/heads/main'
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
       # Step 4: Build, Tag, and Push Container Image to ECR
       - name: Build and Push Docker Image
+        if: github.ref == 'refs/heads/main'
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          ECR_REPOSITORY: site-checker
+          ECR_REPOSITORY: uptime-checker
           IMAGE_TAG: ${{ github.sha }}
         run: |
           docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG -t $ECR_REGISTRY/$ECR_REPOSITORY:latest .
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
 
-      # Step 5: Authorize GitHub Runner IP in AWS Security Group
-      - name: Get GitHub Runner Public IP
-        id: ip
-        run: echo "runner_ip=$(curl -s https://checkip.amazonaws.com)" >> $GITHUB_OUTPUT
-
-      - name: Authorize Inbound SSH in Security Group
+      # Step 5: Deploy Container via AWS SSM Run Command
+      - name: Deploy to EC2 via SSM
+        if: github.ref == 'refs/heads/main'
+        env:
+          INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
+          ECR_URI: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
         run: |
-          aws ec2 authorize-security-group-ingress \
-            --group-id ${{ secrets.EC2_SECURITY_GROUP_ID }} \
-            --protocol tcp \
-            --port 22 \
-            --cidr ${{ steps.ip.outputs.runner_ip }}/32 \
-            --region eu-central-1
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --parameters 'commands=[
+              "set -e",
+              "aws ecr get-login-password --region us-east-1 | sudo docker login --username AWS --password-stdin '"$ECR_URI"'",
+              "sudo docker pull '"$ECR_URI"'/uptime-checker:latest",
+              "sudo docker stop uptime-checker || true",
+              "sudo docker rm uptime-checker || true",
+              "sudo docker run -d --name uptime-checker --restart unless-stopped -e AWS_REGION=us-east-1 -e S3_BUCKET='"${{ secrets.S3_BUCKET }}"' -e DB_HOST='"${{ secrets.DB_HOST }}"' -e DB_PORT='"${{ secrets.DB_PORT }}"' -e DB_NAME='"${{ secrets.DB_NAME }}"' -e DB_SECRET_ARN='"${{ secrets.DB_SECRET_ARN }}"' -e SNS_TOPIC_ARN='"${{ secrets.SNS_TOPIC_ARN }}"' '"$ECR_URI"'/uptime-checker:latest -key urls.json"
+            ]' \
+            --region us-east-1 \
+            --query "Command.CommandId" \
+            --output text)
 
-      - name: Wait for AWS SG Rule Propagation
-        run: sleep 5
-
-      # Step 6: SSH into EC2 to Pull & Deploy Latest Container
-      - name: Deploy to EC2
-        uses: appleboy/ssh-action@v1.2.5
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ec2-user
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-            # Authenticate Docker on EC2 to ECR using EC2 Instance Profile credentials
-            aws ecr get-login-password --region eu-central-1 | sudo docker login --username AWS --password-stdin ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.eu-central-1.amazonaws.com
-            
-            # Pull latest image
-            sudo docker pull ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.eu-central-1.amazonaws.com/site-checker:latest
-            
-            # Stop existing container if running
-            sudo docker stop site-checker || true
-            sudo docker rm site-checker || true
-            
-            # Run updated container against S3 bucket
-            sudo docker run -d --rm \
-              --name site-checker \
-              ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.eu-central-1.amazonaws.com/site-checker:latest \
-              --bucket site-checker-urls-bucket \
-              --key urls.json
-
-      # Step 7: Clean Up Security Group Rule (Runs even if deployment fails)
-      - name: Revoke Inbound SSH from Security Group
-        if: always()
-        run: |
-          aws ec2 revoke-security-group-ingress \
-            --group-name site_checker_sg \
-            --protocol tcp \
-            --port 22 \
-            --cidr ${{ steps.ip.outputs.runner_ip }}/32 \
-            --region eu-central-1
+          echo "Waiting for SSM command $COMMAND_ID to finish..."
+          aws ssm wait command-executed \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$INSTANCE_ID" \
+            --region us-east-1
