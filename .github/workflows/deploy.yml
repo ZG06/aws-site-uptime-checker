@@ -71,6 +71,9 @@ jobs:
             --document-name "AWS-RunShellScript" \
             --parameters 'commands=[
               "set -e",
+              "until command -v docker >/dev/null 2>&1; do echo \"Waiting for Docker binary...\"; sleep 5; done",
+              "sudo systemctl enable --now docker",
+              "until sudo docker info >/dev/null 2>&1; do echo \"Waiting for Docker daemon...\"; sleep 3; done",
               "aws ecr get-login-password --region us-east-1 | sudo docker login --username AWS --password-stdin '"$ECR_URI"'",
               "sudo docker pull '"$ECR_URI"'/uptime-checker:latest",
               "sudo docker stop uptime-checker || true",
