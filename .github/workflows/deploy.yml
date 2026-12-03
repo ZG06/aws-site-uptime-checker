@@ -68,6 +68,13 @@ jobs:
         env:
           INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
           ECR_URI: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+          AWS_REGION: us-east-1
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_SECRET_ARN: ${{ secrets.DB_SECRET_ARN }}
+          SNS_TOPIC_ARN: ${{ secrets.SNS_TOPIC_ARN }}
         run: |
           COMMAND_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
@@ -77,13 +84,13 @@ jobs:
               "until command -v docker >/dev/null 2>&1; do echo \"Waiting for Docker binary...\"; sleep 5; done",
               "sudo systemctl enable --now docker",
               "until sudo docker info >/dev/null 2>&1; do echo \"Waiting for Docker daemon...\"; sleep 3; done",
-              "aws ecr get-login-password --region us-east-1 | sudo docker login --username AWS --password-stdin '"$ECR_URI"'",
+              "aws ecr get-login-password --region '"$AWS_REGION"' | sudo docker login --username AWS --password-stdin '"$ECR_URI"'",
               "sudo docker pull '"$ECR_URI"'/uptime-checker:latest",
               "sudo docker stop uptime-checker || true",
               "sudo docker rm uptime-checker || true",
-              "sudo docker run -d --name uptime-checker --restart unless-stopped -e AWS_REGION=us-east-1 -e S3_BUCKET='"${{ secrets.S3_BUCKET }}"' -e DB_HOST='"${{ secrets.DB_HOST }}"' -e DB_PORT='"${{ secrets.DB_PORT }}"' -e DB_NAME='"${{ secrets.DB_NAME }}"' -e DB_SECRET_ARN='"${{ secrets.DB_SECRET_ARN }}"' -e SNS_TOPIC_ARN='"${{ secrets.SNS_TOPIC_ARN }}"' '"$ECR_URI"'/uptime-checker:latest -key urls.json"
+              "sudo docker run -d --name uptime-checker --restart unless-stopped -e AWS_REGION='"$AWS_REGION"' -e S3_BUCKET='"$S3_BUCKET"' -e DB_HOST='"$DB_HOST"' -e DB_PORT='"$DB_PORT"' -e DB_NAME='"$DB_NAME"' -e DB_SECRET_ARN='"$DB_SECRET_ARN"' -e SNS_TOPIC_ARN='"$SNS_TOPIC_ARN"' '"$ECR_URI"'/uptime-checker:latest -key urls.json"
             ]' \
-            --region us-east-1 \
+            --region "$AWS_REGION" \
             --query "Command.CommandId" \
             --output text)
 

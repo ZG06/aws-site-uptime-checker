@@ -147,59 +147,32 @@ def trigger_initial_deployment():
     print("  3. Trigger the 'deploy.yml' workflow manually from the GitHub Actions tab.")
     print("="*60 + "\n")
     
-def get_ec2_iam_outputs():
+def get_terraform_outputs():
     print("Retrieving generated infrastructure outputs from Terraform...")
 
-    terraform_dir = os.path.abspath(os.path.join(SCRIPT_ABS_PATH, "../terraform"))
-    bootstrap_dir = os.path.abspath(os.path.join(SCRIPT_ABS_PATH, "../terraform/iac-bootstrap"))
+    terraform_dirs = [
+        os.path.abspath(os.path.join(SCRIPT_ABS_PATH, "../terraform")),
+        os.path.abspath(os.path.join(SCRIPT_ABS_PATH, "../terraform/iac-bootstrap")),
+    ]
 
-    # Run 'terraform output -json' to get all outputs
-    result = subprocess.run(
-        ["terraform", "output", "-json"],
-        cwd=terraform_dir,
-        capture_output=True,
-        text=True
-    )
-    
-    if result.returncode != 0:
-        print("ERROR: Could not retrieve Terraform outputs.")
-        return None, None
-    
-    outputs = json.loads(result.stdout)
+    full_outputs = {}
 
-    ec2_instance_id = outputs.get("ec2_instance_id", {}).get("value")
-    
-    # Run 'terraform output -json' to get all outputs
-    result = subprocess.run(
-        ["terraform", "output", "-json"],
-        cwd=bootstrap_dir,
-        capture_output=True,
-        text=True
-    )
-    
-    if result.returncode != 0:
-        print("ERROR: Could not retrieve Terraform outputs.")
-        return None, None
-    
-    outputs = json.loads(result.stdout)
+    for tf_dir in terraform_dirs:
+        result = subprocess.run(
+            ["terraform", "output", "-json"],
+            cwd=tf_dir,
+            capture_output=True,
+            text=True,
+        )
 
-    iam_role_arn = outputs.get("iam_role_arn", {}).get("value")
-    
+        if result.returncode != 0:
+            print(f"ERROR: Could not retrieve Terraform outputs from {tf_dir}:\n{result.stderr}")
+            return None
+
+        full_outputs.update(json.loads(result.stdout))
+
     print("✓ Outputs extracted successfully!")
-    
-    return ec2_instance_id, iam_role_arn
-
-def get_s3_bucket_name():
-    terraform_dir = os.path.abspath(os.path.join(SCRIPT_ABS_PATH, "../terraform"))
-    result = subprocess.run(
-        ["terraform", "output", "-json"],
-        cwd=terraform_dir,
-        capture_output=True,
-        text=True
-    )
-    if result.returncode != 0:
-        return None
-    return json.loads(result.stdout).get("s3_bucket_name", {}).get("value")
+    return full_outputs
 
 # Attempt to fetch active AWS credentials from Boto3 session or env vars as a fallback
 def get_aws_credentials():
@@ -243,28 +216,37 @@ def set_github_secret(secret_name, secret_value):
     except Exception as e:
         print(f"Warning: Could not set secret {secret_name} automatically: {e}")
         
-def sync_github_secrets():
-    print("\nExtracting fresh infrastructure outputs from Terraform...")
-    
-    # Get EC2 instance ID and GitHub Actions IAM role ARN
-    ec2_instance_id, iam_role_arn = get_ec2_iam_outputs()
+def sync_github_secrets(tf_outputs):
+    print("\nSyncing GitHub repository secrets...")
     
     # Sync AWS credentials if set in local environment variables
     aws_creds = get_aws_credentials()
-
-    if aws_creds:
-        set_github_secret("AWS_ACCOUNT_ID", aws_creds["AWS_ACCOUNT_ID"])
-    else:
-        print("\nWARNING: Could not automatically detect AWS credentials.")
-        print("Please ensure AWS_ACCOUNT_ID is set in GitHub Secrets.")
-        
-    print("\nUpdating GitHub Repository Secrets via GitHub CLI...")
     
-    # Set dynamic infrastructure secrets
-    if ec2_instance_id:
-        set_github_secret("EC2_INSTANCE_ID", ec2_instance_id)
-    if iam_role_arn:
-        set_github_secret("AWS_IAM_ROLE", iam_role_arn)
+    secret_output_map = {
+        "AWS_IAM_ROLE": "iam_role_arn",
+        "EC2_INSTANCE_ID": "ec2_instance_id",
+        "S3_BUCKET": "s3_bucket_name",
+        "DB_HOST": "db_host",
+        "DB_PORT": "db_port",
+        "DB_NAME": "db_name",
+        "DB_SECRET_ARN": "db_secret_arn",
+        "SNS_TOPIC_ARN": "sns_topic_arn",
+    }
+    
+    github_secrets = {}
+    if aws_creds:
+        github_secrets["AWS_ACCOUNT_ID"] = aws_creds["AWS_ACCOUNT_ID"]
+    else:
+        print("WARNING: Could not determine AWS_ACCOUNT_ID from Terraform or STS.")
+
+    for secret_name, output_key in secret_output_map.items():
+        if output_key in tf_outputs and tf_outputs[output_key].get("value") is not None:
+            github_secrets[secret_name] = str(tf_outputs[output_key]["value"])
+        else:
+            print(f"WARNING: Terraform output '{output_key}' not found; skipping {secret_name}.")
+
+    for secret_name, secret_value in github_secrets.items():
+        set_github_secret(secret_name, secret_value)
     
 # --- Main Entry Point ---
 
@@ -314,7 +296,11 @@ def main():
         
     print(f"\nNOTE: Check {daily_report_email} and confirm the AWS subscription/verification email to receive daily reports.\n")
         
-    created_bucket_name = get_s3_bucket_name()
+    tf_outputs = get_terraform_outputs()
+    if not tf_outputs:
+        exit(1)
+
+    created_bucket_name = tf_outputs.get("s3_bucket_name", {}).get("value")
     if not created_bucket_name:
         print("ERROR: Could not retrieve S3 bucket name from Terraform outputs.")
         exit(1)
@@ -323,7 +309,7 @@ def main():
     upload_urls_to_s3(local_urls_path, created_bucket_name)
     
     # Set GitHub secrets
-    sync_github_secrets()
+    sync_github_secrets(tf_outputs)
 
     # Deploy the initial Docker image to the EC2 instance
     trigger_initial_deployment()
