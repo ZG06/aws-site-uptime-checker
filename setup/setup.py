@@ -118,7 +118,7 @@ def upload_urls_to_s3(file_name, bucket_name):
     print(f"Uploading {s3_object_name} to S3 bucket '{bucket_name}'...")
     
     s3 = boto3.client('s3')
-    s3.upload_file(file_name, bucket_name, s3_object_name)
+    s3.upload_file(file_name, bucket_name, "config/{s3_object_name}")
     print("✓ Upload complete!")
     
 def trigger_initial_deployment():

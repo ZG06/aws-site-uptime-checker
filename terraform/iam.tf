@@ -46,7 +46,14 @@ data "aws_iam_policy_document" "ec2_permissions" {
     actions = [
       "s3:GetObject"
     ]
-    resources = ["${aws_s3_bucket.url_storage_bucket.arn}/*"]
+    resources = ["${aws_s3_bucket.url_storage_bucket.arn}/config/*"]
+    effect    = "Allow"
+  }
+  statement {
+    actions = [
+      "s3:PutObject"
+    ]
+    resources = ["${aws_s3_bucket.url_storage_bucket.arn}/reports/*"]
     effect    = "Allow"
   }
   statement {

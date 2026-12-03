@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
@@ -30,20 +29,9 @@ func ParseJSON(js []byte) ([]string, error) {
 }
 
 // Read json file from the provided AWS S3 bucket and return it
-func FetchS3Data(ctx context.Context, bucket, key string) ([]byte, error) {
-	// Load AWS region and credentials.
-	cfg, err := config.LoadDefaultConfig(ctx,
-		config.WithRegion("us-east-1"),
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	// Create an S3 client.
-	client := s3.NewFromConfig(cfg)
-
+func FetchS3Data(ctx context.Context, bucket, key string, s3Client *s3.Client) ([]byte, error) {
 	// Get the json file with URLs from the S3 bucket.
-	result, err := client.GetObject(ctx, &s3.GetObjectInput{
+	result, err := s3Client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: &bucket,
 		Key:    &key,
 	})
