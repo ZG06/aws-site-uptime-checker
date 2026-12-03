@@ -98,4 +98,4 @@ jobs:
           aws ssm wait command-executed \
             --command-id "$COMMAND_ID" \
             --instance-id "$INSTANCE_ID" \
-            --region us-east-1
+            --region "$AWS_REGION"

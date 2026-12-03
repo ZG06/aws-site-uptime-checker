@@ -110,8 +110,9 @@ func main() {
 		// If local file path provided, read from it.
 		data, err = urlparser.ReadFile(*filePath)
 	} else {
-		// Otherwise, read from the provided S3 bucket.
-		data, err = urlparser.FetchS3Data(ctx, config.S3_BUCKET, *bucketKey)
+		// Otherwise, read from the provided S3 bucket under config/.
+		key := "config/" + strings.TrimPrefix(*bucketKey, "config/")
+		data, err = urlparser.FetchS3Data(ctx, config.S3_BUCKET, key)
 	}
 
 	if err != nil {
