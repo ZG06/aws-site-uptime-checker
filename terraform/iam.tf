@@ -51,6 +51,13 @@ data "aws_iam_policy_document" "ec2_permissions" {
   }
   statement {
     actions = [
+      "s3:PutObject"
+    ]
+    resources = ["${aws_s3_bucket.url_storage_bucket.arn}/reports/*"]
+    effect    = "Allow"
+  }
+  statement {
+    actions = [
       "secretsmanager:GetSecretValue"
     ]
     resources = [aws_db_instance.postgres_db.master_user_secret[0].secret_arn]

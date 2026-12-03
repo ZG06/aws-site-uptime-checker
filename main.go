@@ -17,6 +17,10 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/sns"
 )
 
 type Result struct {
@@ -42,7 +46,7 @@ var maxTimeout = 15
 func main() {
 	// Load environment variables
 	var err error
-	config, err := loadConfig()
+	appCfg, err := loadConfig()
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
@@ -96,13 +100,28 @@ func main() {
 		os.Exit(1)
 	}
 
-	store, err := db.Connect(ctx, config.DB_HOST, config.DB_NAME, config.DB_PORT, config.DB_SECRET_ARN)
+	store, err := db.Connect(ctx, appCfg.DB_HOST, appCfg.DB_NAME, appCfg.DB_PORT, appCfg.DB_SECRET_ARN)
 	if err != nil {
 		fmt.Printf("Couldn't connect to the database: %v\n", err)
 		os.Exit(1)
 	}
 
 	defer store.Close()
+
+	// Load AWS region and credentials.
+	cfg, err := config.LoadDefaultConfig(ctx,
+		config.WithRegion(appCfg.AWS_REGION),
+	)
+	if err != nil {
+		fmt.Printf("Couldn't load AWS region and credentials: %v\n", err)
+		os.Exit(1)
+	}
+
+	// Create an S3 client.
+	s3Client := s3.NewFromConfig(cfg)
+
+	// Create an SNS client.
+	snsClient := sns.NewFromConfig(cfg)
 
 	var data []byte
 
@@ -112,7 +131,7 @@ func main() {
 	} else {
 		// Otherwise, read from the provided S3 bucket under config/.
 		key := "config/" + strings.TrimPrefix(*bucketKey, "config/")
-		data, err = urlparser.FetchS3Data(ctx, config.S3_BUCKET, key)
+		data, err = urlparser.FetchS3Data(ctx, appCfg.S3_BUCKET, key, s3Client)
 	}
 
 	if err != nil {
@@ -144,7 +163,7 @@ func main() {
 		case <-checkTicker.C:
 			runCheckCycle(ctx, store, urls, client, method, *concurrency)
 		case <-reportTicker.C:
-			runDailyReport(ctx, store, config.SNS_TOPIC_ARN)
+			runDailyReport(ctx, store, appCfg.SNS_TOPIC_ARN, appCfg.S3_BUCKET, s3Client, snsClient)
 		case <-ctx.Done():
 			log.Println("Shutting down gracefully...")
 			return
@@ -297,14 +316,16 @@ func runCheckCycle(ctx context.Context, store *db.Store, urls []string, client *
 	w.Flush()
 }
 
-func runDailyReport(ctx context.Context, store *db.Store, topicARN string) {
+func runDailyReport(ctx context.Context, store *db.Store, topicARN, bucketName string, s3Client *s3.Client, snsClient *sns.Client) {
 	report, err := store.GetDailySummary(ctx)
 	if err != nil {
 		log.Print(err)
 		return
 	}
 
-	err = notify.PublishDailyReport(ctx, topicARN, report)
+	objectName := time.Now().UTC().Format("reports/2006-01-02.txt")
+
+	err = notify.PublishDailyReport(ctx, topicARN, report, bucketName, objectName, s3Client, snsClient)
 	if err != nil {
 		log.Print(err)
 		return

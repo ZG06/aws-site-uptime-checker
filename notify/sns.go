@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sns"
 )
 
-func PublishDailyReport(ctx context.Context, topicARN string, report []db.DailySummary) error {
+func PublishDailyReport(ctx context.Context, topicARN string, report []db.DailySummary, bucketName, objectName string, s3Client *s3.Client, snsClient *sns.Client) error {
 	var degraded, healthy []db.DailySummary
 	var totalChecks, totalUp int
 
@@ -70,20 +71,24 @@ func PublishDailyReport(ctx context.Context, topicARN string, report []db.DailyS
 
 	body := b.String()
 
-	cfg, err := config.LoadDefaultConfig(ctx)
-	if err != nil {
-		return fmt.Errorf("error loading config in sns.go: %s", err)
-	}
-
-	client := sns.NewFromConfig(cfg)
-
-	_, err = client.Publish(ctx, &sns.PublishInput{
+	_, err := snsClient.Publish(ctx, &sns.PublishInput{
 		TopicArn: &topicARN,
 		Subject:  &subject,
 		Message:  &body,
 	})
 	if err != nil {
-		return fmt.Errorf("error publishing the sns topic with the daily report: %e", err)
+		return fmt.Errorf("error publishing the sns topic with the daily report: %w", err)
+	}
+
+	// Upload the report into the S3 bucket
+	_, err = s3Client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:      aws.String(bucketName),
+		Key:         aws.String(objectName),
+		Body:        strings.NewReader(body),
+		ContentType: aws.String("text/plain; charset=utf-8"),
+	})
+	if err != nil {
+		return fmt.Errorf("error uploading the daily report to the S3 bucket: %w", err)
 	}
 
 	return nil
