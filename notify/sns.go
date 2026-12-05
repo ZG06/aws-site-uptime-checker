@@ -93,3 +93,49 @@ func PublishDailyReport(ctx context.Context, topicARN string, report []db.DailyS
 
 	return nil
 }
+
+func SendDownAlert(ctx context.Context, websiteStatusTopicARN string, downSites []db.CheckRecord, snsClient *sns.Client) error {
+	var b strings.Builder
+	var subject string
+	timeChecked := downSites[0].CheckedAt.UTC().Format("2006-01-02 15:04:05 UTC")
+
+	if len(downSites) == 1 {
+		d := downSites[0]
+		subject = fmt.Sprintf("[ALERT] Site Down: %s", downSites[0].URL)
+
+		fmt.Fprintf(&b, "[DOWN] %s\n", downSites[0].URL)
+		if d.StatusCode > 0 {
+			fmt.Fprintf(&b, "Status: %d | Time: %s\n", d.StatusCode, timeChecked)
+		} else {
+			fmt.Fprintf(&b, "Status: N/A | Time: %s\n", timeChecked)
+		}
+		if d.ErrMsg != "" {
+			fmt.Fprintf(&b, "Error: %.90s\n", d.ErrMsg)
+		}
+	} else {
+		subject = fmt.Sprintf("[ALERT] %d Sites Down", len(downSites))
+
+		fmt.Fprintf(&b, "[DOWN] %d endpoints unreachable (%s)\n", len(downSites), timeChecked)
+
+		for _, d := range downSites {
+			if d.StatusCode > 0 {
+				fmt.Fprintf(&b, "- %s (Status: %d)\n", d.URL, d.StatusCode)
+			} else {
+				fmt.Fprintf(&b, "- %s (Err: %.60s)\n", d.URL, d.ErrMsg)
+			}
+		}
+	}
+
+	body := b.String()
+
+	_, err := snsClient.Publish(ctx, &sns.PublishInput{
+		TopicArn: &websiteStatusTopicARN,
+		Subject:  &subject,
+		Message:  &body,
+	})
+	if err != nil {
+		return fmt.Errorf("error publishing the sns topic with the website status: %w", err)
+	}
+
+	return nil
+}

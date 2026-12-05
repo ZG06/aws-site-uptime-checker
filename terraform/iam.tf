@@ -67,8 +67,11 @@ data "aws_iam_policy_document" "ec2_permissions" {
     actions = [
       "sns:Publish"
     ]
-    resources = [aws_sns_topic.daily_report.arn]
-    effect    = "Allow"
+    resources = [
+      aws_sns_topic.daily_report.arn,
+      aws_sns_topic.website_status.arn
+    ]
+    effect = "Allow"
   }
 }
 

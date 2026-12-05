@@ -31,13 +31,14 @@ type Result struct {
 }
 
 type Config struct {
-	AWS_REGION    string
-	S3_BUCKET     string
-	DB_HOST       string
-	DB_PORT       string
-	DB_NAME       string
-	DB_SECRET_ARN string
-	SNS_TOPIC_ARN string
+	AWS_REGION                   string
+	S3_BUCKET                    string
+	DB_HOST                      string
+	DB_PORT                      string
+	DB_NAME                      string
+	DB_SECRET_ARN                string
+	SNS_DAILY_REPORT_TOPIC_ARN   string
+	SNS_WEBSITE_STATUS_TOPIC_ARN string
 }
 
 var maxConcurrency = 100
@@ -150,7 +151,13 @@ func main() {
 		Timeout: time.Duration(*timeout) * time.Second,
 	}
 
-	runCheckCycle(ctx, store, urls, client, method, *concurrency)
+	// Set isUp status to true for the first check cycle
+	lastUpStatus := make(map[string]bool, len(urls))
+	for _, u := range urls {
+		lastUpStatus[u] = true
+	}
+
+	runCheckCycle(ctx, store, urls, client, method, *concurrency, lastUpStatus, appCfg.SNS_WEBSITE_STATUS_TOPIC_ARN, snsClient)
 
 	checkTicker := time.NewTicker(*checkInterval)
 	defer checkTicker.Stop()
@@ -161,9 +168,9 @@ func main() {
 	for {
 		select {
 		case <-checkTicker.C:
-			runCheckCycle(ctx, store, urls, client, method, *concurrency)
+			runCheckCycle(ctx, store, urls, client, method, *concurrency, lastUpStatus, appCfg.SNS_WEBSITE_STATUS_TOPIC_ARN, snsClient)
 		case <-reportTicker.C:
-			runDailyReport(ctx, store, appCfg.SNS_TOPIC_ARN, appCfg.S3_BUCKET, s3Client, snsClient)
+			runDailyReport(ctx, store, appCfg.SNS_DAILY_REPORT_TOPIC_ARN, appCfg.S3_BUCKET, s3Client, snsClient)
 		case <-ctx.Done():
 			log.Println("Shutting down gracefully...")
 			return
@@ -206,13 +213,14 @@ func checkURL(ctx context.Context, url, method string, client *http.Client) Resu
 
 func loadConfig() (Config, error) {
 	config := Config{
-		AWS_REGION:    os.Getenv("AWS_REGION"),
-		S3_BUCKET:     os.Getenv("S3_BUCKET"),
-		DB_HOST:       os.Getenv("DB_HOST"),
-		DB_PORT:       os.Getenv("DB_PORT"),
-		DB_NAME:       os.Getenv("DB_NAME"),
-		DB_SECRET_ARN: os.Getenv("DB_SECRET_ARN"),
-		SNS_TOPIC_ARN: os.Getenv("SNS_TOPIC_ARN"),
+		AWS_REGION:                   os.Getenv("AWS_REGION"),
+		S3_BUCKET:                    os.Getenv("S3_BUCKET"),
+		DB_HOST:                      os.Getenv("DB_HOST"),
+		DB_PORT:                      os.Getenv("DB_PORT"),
+		DB_NAME:                      os.Getenv("DB_NAME"),
+		DB_SECRET_ARN:                os.Getenv("DB_SECRET_ARN"),
+		SNS_DAILY_REPORT_TOPIC_ARN:   os.Getenv("SNS_DAILY_REPORT_TOPIC_ARN"),
+		SNS_WEBSITE_STATUS_TOPIC_ARN: os.Getenv("SNS_WEBSITE_STATUS_TOPIC_ARN"),
 	}
 
 	v := reflect.ValueOf(config)
@@ -250,7 +258,7 @@ func toCheckRecords(results []Result, checkedAt time.Time) []db.CheckRecord {
 	return records
 }
 
-func runCheckCycle(ctx context.Context, store *db.Store, urls []string, client *http.Client, method string, concurrency int) {
+func runCheckCycle(ctx context.Context, store *db.Store, urls []string, client *http.Client, method string, concurrency int, lastUpStatus map[string]bool, websiteStatusTopicARN string, snsClient *sns.Client) {
 	var results = make(chan Result, len(urls))
 
 	var wg sync.WaitGroup
@@ -289,9 +297,23 @@ func runCheckCycle(ctx context.Context, store *db.Store, urls []string, client *
 
 	records := toCheckRecords(finalResults, time.Now().UTC())
 
+	var downSites []db.CheckRecord
+	for _, r := range records {
+		if !r.IsUp && lastUpStatus[r.URL] {
+			downSites = append(downSites, r)
+		}
+		lastUpStatus[r.URL] = r.IsUp
+	}
+
 	err := store.InsertResults(ctx, records)
 	if err != nil {
 		log.Print(err)
+	}
+
+	if len(downSites) > 0 {
+		if err = notify.SendDownAlert(ctx, websiteStatusTopicARN, downSites, snsClient); err != nil {
+			fmt.Print(err)
+		}
 	}
 
 	//----------
@@ -316,7 +338,7 @@ func runCheckCycle(ctx context.Context, store *db.Store, urls []string, client *
 	w.Flush()
 }
 
-func runDailyReport(ctx context.Context, store *db.Store, topicARN, bucketName string, s3Client *s3.Client, snsClient *sns.Client) {
+func runDailyReport(ctx context.Context, store *db.Store, reportTopicARN, bucketName string, s3Client *s3.Client, snsClient *sns.Client) {
 	report, err := store.GetDailySummary(ctx)
 	if err != nil {
 		log.Print(err)
@@ -325,7 +347,7 @@ func runDailyReport(ctx context.Context, store *db.Store, topicARN, bucketName s
 
 	objectName := time.Now().UTC().Format("reports/2006-01-02.txt")
 
-	err = notify.PublishDailyReport(ctx, topicARN, report, bucketName, objectName, s3Client, snsClient)
+	err = notify.PublishDailyReport(ctx, reportTopicARN, report, bucketName, objectName, s3Client, snsClient)
 	if err != nil {
 		log.Print(err)
 		return
