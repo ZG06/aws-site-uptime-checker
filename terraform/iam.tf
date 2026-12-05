@@ -58,7 +58,8 @@ data "aws_iam_policy_document" "ec2_permissions" {
   }
   statement {
     actions = [
-      "secretsmanager:GetSecretValue"
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:DescribeSecret"
     ]
     resources = [aws_db_instance.postgres_db.master_user_secret[0].secret_arn]
     effect    = "Allow"
