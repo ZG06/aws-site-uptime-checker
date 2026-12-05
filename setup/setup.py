@@ -118,7 +118,7 @@ def upload_urls_to_s3(file_name, bucket_name):
     print(f"Uploading {s3_object_name} to S3 bucket '{bucket_name}'...")
     
     s3 = boto3.client('s3')
-    s3.upload_file(file_name, bucket_name, "config/{s3_object_name}")
+    s3.upload_file(file_name, bucket_name, f"config/{s3_object_name}")
     print("✓ Upload complete!")
     
 def trigger_initial_deployment():
@@ -230,7 +230,8 @@ def sync_github_secrets(tf_outputs):
         "DB_PORT": "db_port",
         "DB_NAME": "db_name",
         "DB_SECRET_ARN": "db_secret_arn",
-        "SNS_TOPIC_ARN": "sns_topic_arn",
+        "SNS_DAILY_REPORT_TOPIC_ARN": "sns_daily_report_topic_arn",
+        "SNS_WEBSITE_STATUS_TOPIC_ARN": "sns_website_status_topic_arn",
     }
     
     github_secrets = {}
@@ -253,6 +254,7 @@ def sync_github_secrets(tf_outputs):
 def main():
     # User inputs
     daily_report_email = input("Enter your email to receive daily uptime reports: ").strip()
+    website_status_phone = input("Enter your phone number for SMS downtime alerts (e.g. +48123456789): ").strip()
     local_urls_path = str(input("Enter the path to the .json file with your urls (default: urls.json): ").strip() or "urls.json")
     print("")
     
@@ -262,6 +264,10 @@ def main():
     # Check if the email is empty
     if not daily_report_email or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", daily_report_email):
         print("ERROR: Please enter a valid email address.")
+        exit(1)
+        
+    if not website_status_phone or not re.match(r"^\+[1-9]\d{6,14}$", website_status_phone):
+        print("ERROR: Please enter a valid phone number in E.164 format (e.g. +48123456789).")
         exit(1)
 
     # Check if the urls file path is valid
@@ -281,6 +287,7 @@ def main():
         f.write(
             f'# terraform/terraform.tfvars\n'
             f'daily_report_email = "{daily_report_email}"\n'
+            f'website_status_phone = "{website_status_phone}"\n'
         )
         
     # Apply Terraform bootstrap and main configurations

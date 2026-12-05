@@ -22,6 +22,12 @@ variable "daily_report_email" {
   sensitive   = true
 }
 
+variable "website_status_phone" {
+  description = "Phone number to receive website status alerts"
+  type        = string
+  sensitive   = true
+}
+
 variable "project_name" {
   description = "Project prefix used for resource naming and tags"
   type        = string
@@ -30,8 +36,8 @@ variable "project_name" {
 
 variable "bucket_name" {
   description = "S3 bucket name used to store urls.json file"
-  type = string
-  default = "url-storage-bucket"
+  type        = string
+  default     = "url-storage-bucket"
 }
 
 variable "vpc_cidr" {
