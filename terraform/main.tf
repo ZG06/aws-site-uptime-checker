@@ -7,6 +7,15 @@ terraform {
       version = "~> 6.0"
     }
   }
+
+  # Store terraform state file in an S3 bucket
+  backend "s3" {
+    bucket = "uptime-checker-state-storage-bucket"
+    key = "terraform.tfstate"
+    region = "us-east-1"
+    encrypt = true
+    use_lockfile = true
+  }
 }
 
 provider "aws" {
