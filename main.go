@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"text/tabwriter"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -312,30 +311,9 @@ func runCheckCycle(ctx context.Context, store *db.Store, urls []string, client *
 
 	if len(downSites) > 0 {
 		if err = notify.SendDownAlert(ctx, websiteStatusTopicARN, downSites, snsClient); err != nil {
-			fmt.Print(err)
+			log.Print(err)
 		}
 	}
-
-	//----------
-
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-
-	fmt.Fprintln(w, "URL\tSTATUS\tLATENCY\tERROR")
-	fmt.Fprintln(w, "---\t------\t-------\t-----")
-
-	for _, res := range finalResults {
-		statusStr := fmt.Sprintf("%d", res.StatusCode)
-		errStr := "OK"
-
-		if res.Err != nil {
-			statusStr = "N/A"
-			errStr = res.Err.Error()
-		}
-
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", res.URL, statusStr, res.Latency, errStr)
-	}
-
-	w.Flush()
 }
 
 func runDailyReport(ctx context.Context, store *db.Store, reportTopicARN, bucketName string, s3Client *s3.Client, snsClient *sns.Client) {
