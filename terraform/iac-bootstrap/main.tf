@@ -109,3 +109,42 @@ resource "aws_iam_role_policy_attachment" "github_actions_attach" {
   role       = aws_iam_role.github_actions.name
   policy_arn = aws_iam_policy.github_actions_policy.arn
 }
+
+# ------------
+
+# S3 storage bucket for Terraform state
+resource "aws_s3_bucket" "state_storage_bucket" {
+  bucket = "uptime-checker-state-storage-bucket"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# Block all public access to the bucket
+resource "aws_s3_bucket_public_access_block" "state_bucket_public_access_rules" {
+  bucket = aws_s3_bucket.state_storage_bucket.id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_versioning" "state_bucket_versioning" {
+  bucket = aws_s3_bucket.state_storage_bucket.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+# Apply bucket encryption
+resource "aws_s3_bucket_server_side_encryption_configuration" "bucket_encryptions" {
+  bucket = aws_s3_bucket.state_storage_bucket.id
+  
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
