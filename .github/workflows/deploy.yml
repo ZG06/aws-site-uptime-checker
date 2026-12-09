@@ -80,20 +80,41 @@ jobs:
           SNS_DAILY_REPORT_TOPIC_ARN: ${{ secrets.SNS_DAILY_REPORT_TOPIC_ARN }}
           SNS_WEBSITE_STATUS_TOPIC_ARN: ${{ secrets.SNS_WEBSITE_STATUS_TOPIC_ARN }}
         run: |
+          DOCKER_CMD="sudo docker run -d \
+            --name uptime-checker \
+            --restart unless-stopped \
+            -e AWS_REGION=$AWS_REGION \
+            -e S3_BUCKET=$S3_BUCKET \
+            -e DB_HOST=$DB_HOST \
+            -e DB_PORT=$DB_PORT \
+            -e DB_NAME=$DB_NAME \
+            -e DB_SECRET_ARN=$DB_SECRET_ARN \
+            -e SNS_DAILY_REPORT_TOPIC_ARN=$SNS_DAILY_REPORT_TOPIC_ARN \
+            -e SNS_WEBSITE_STATUS_TOPIC_ARN=$SNS_WEBSITE_STATUS_TOPIC_ARN \
+            $ECR_URI/uptime-checker:latest -key urls.json"
+
+          PARAMS=$(jq -n \
+            --arg region "$AWS_REGION" \
+            --arg ecr "$ECR_URI" \
+            --arg docker_cmd "$DOCKER_CMD" \
+            '{
+              commands: [
+                "set -e",
+                "until command -v docker >/dev/null 2>&1; do echo \"Waiting for Docker binary...\"; sleep 5; done",
+                "sudo systemctl enable --now docker",
+                "until sudo docker info >/dev/null 2>&1; do echo \"Waiting for Docker daemon...\"; sleep 3; done",
+                ("aws ecr get-login-password --region " + $region + " | sudo docker login --username AWS --password-stdin " + $ecr),
+                ("sudo docker pull " + $ecr + "/uptime-checker:latest"),
+                "sudo docker stop uptime-checker || true",
+                "sudo docker rm uptime-checker || true",
+                $docker_cmd
+              ]
+            }')
+
           COMMAND_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
-            --parameters 'commands=[
-              "set -e",
-              "until command -v docker >/dev/null 2>&1; do echo \"Waiting for Docker binary...\"; sleep 5; done",
-              "sudo systemctl enable --now docker",
-              "until sudo docker info >/dev/null 2>&1; do echo \"Waiting for Docker daemon...\"; sleep 3; done",
-              "aws ecr get-login-password --region '"$AWS_REGION"' | sudo docker login --username AWS --password-stdin '"$ECR_URI"'",
-              "sudo docker pull '"$ECR_URI"'/uptime-checker:latest",
-              "sudo docker stop uptime-checker || true",
-              "sudo docker rm uptime-checker || true",
-              "sudo docker run -d --name uptime-checker --restart unless-stopped -e AWS_REGION='"$AWS_REGION"' -e S3_BUCKET='"$S3_BUCKET"' -e DB_HOST='"$DB_HOST"' -e DB_PORT='"$DB_PORT"' -e DB_NAME='"$DB_NAME"' -e DB_SECRET_ARN='"$DB_SECRET_ARN"' -e SNS_DAILY_REPORT_TOPIC_ARN='"$SNS_DAILY_REPORT_TOPIC_ARN"' -e SNS_WEBSITE_STATUS_TOPIC_ARN='"$SNS_WEBSITE_STATUS_TOPIC_ARN"' '"$ECR_URI"'/uptime-checker:latest -key urls.json"
-            ]' \
+            --parameters "$PARAMS" \
             --region "$AWS_REGION" \
             --query "Command.CommandId" \
             --output text)
