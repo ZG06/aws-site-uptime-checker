@@ -19,6 +19,7 @@ resource "aws_iam_role" "ec2_role" {
 
 # Least-Privilege permissions policy
 data "aws_iam_policy_document" "ec2_permissions" {
+  # ECR
   statement {
     actions = [
       "ecr:GetAuthorizationToken"
@@ -35,6 +36,7 @@ data "aws_iam_policy_document" "ec2_permissions" {
     resources = [aws_ecr_repository.ecr_repo.arn]
     effect    = "Allow"
   }
+  # S3
   statement {
     actions = [
       "s3:ListBucket"
@@ -56,6 +58,7 @@ data "aws_iam_policy_document" "ec2_permissions" {
     resources = ["${aws_s3_bucket.url_storage_bucket.arn}/reports/*"]
     effect    = "Allow"
   }
+  # Secrets Manager
   statement {
     actions = [
       "secretsmanager:GetSecretValue",
@@ -64,6 +67,7 @@ data "aws_iam_policy_document" "ec2_permissions" {
     resources = [aws_db_instance.postgres_db.master_user_secret[0].secret_arn]
     effect    = "Allow"
   }
+  # SNS
   statement {
     actions = [
       "sns:Publish"
@@ -72,6 +76,15 @@ data "aws_iam_policy_document" "ec2_permissions" {
       aws_sns_topic.daily_report.arn,
       aws_sns_topic.website_status.arn
     ]
+    effect = "Allow"
+  }
+  # CloudWatch
+  statement {
+    actions = [
+      "logs:CreateLogStream",
+      "logs:PutLogEvents"
+    ]
+    resources = ["${aws_cloudwatch_log_group.docker_log_group.arn}:log-stream:*"]
     effect = "Allow"
   }
 }
