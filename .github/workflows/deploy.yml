@@ -105,9 +105,11 @@ jobs:
                 "until sudo docker info >/dev/null 2>&1; do echo \"Waiting for Docker daemon...\"; sleep 3; done",
                 ("aws ecr get-login-password --region " + $region + " | sudo docker login --username AWS --password-stdin " + $ecr),
                 ("sudo docker pull " + $ecr + "/uptime-checker:latest"),
+                "sudo touch /var/run/uptime-checker-alerted",
                 "sudo docker stop uptime-checker || true",
                 "sudo docker rm uptime-checker || true",
-                $docker_cmd
+                $docker_cmd,
+                "sudo rm -f /var/run/uptime-checker-alerted"
               ]
             }')
 
