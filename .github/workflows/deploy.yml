@@ -10,9 +10,6 @@ on:
   pull_request:
     branches:
       - main
-    paths-ignore:
-    - '**.md'
-    - 'docs/**'
   workflow_dispatch:
 
 permissions:
@@ -20,24 +17,48 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+              - '!docs/**'
+
   build-and-deploy:
+    needs: changes
     runs-on: ubuntu-latest
 
     steps:
+      - name: Skip CI for docs-only PR
+        if: needs.changes.outputs.code != 'true'
+        run: echo "Docs-only change; skipping build and deploy."
+
       # Step 1: Fetch repository source code
       - name: Checkout Code
+        if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@v7
 
       # Step 2: Setup Go, Run Unit Tests & Verify Docker Build
       - name: Setup Go
+        if: needs.changes.outputs.code == 'true'
         uses: actions/setup-go@v7
         with:
           go-version: '1.27.2'
 
       - name: Run Go Tests
+        if: needs.changes.outputs.code == 'true'
         run: go test -v ./...
 
       - name: Verify Docker Build
+        if: needs.changes.outputs.code == 'true'
         run: docker build -t uptime-checker:pr-check .
 
        # Step 3: Authenticate with OIDC
