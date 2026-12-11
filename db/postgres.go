@@ -221,3 +221,11 @@ func (s *Store) UpdateLastSentAt(ctx context.Context) error {
 	}
 	return nil
 }
+
+func (s *Store) PruneOldRows(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM uptime_checks WHERE checked_at < NOW() - INTERVAL '30 days'`)
+	if err != nil {
+		return fmt.Errorf("error pruning old uptime_checks rows: %w", err)
+	}
+	return nil
+}

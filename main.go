@@ -183,6 +183,9 @@ func main() {
 						log.Printf("Report sent, but failed to persist timestamp: %v", err)
 					}
 					lastSent = time.Now()
+					if err := store.PruneOldRows(ctx); err != nil {
+						log.Printf("Failed to prune old rows from the database: %v", err)
+					}
 				}
 			}
 		case <-ctx.Done():
