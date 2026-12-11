@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -80,6 +81,17 @@ func Connect(ctx context.Context, dbHost, dbName, dbPort, secretARN string) (*St
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("error creating the uptime_checks table: %w", err)
+	}
+
+	// Create the report_state table if it doesn't exist
+	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS report_state (
+		report_name TEXT PRIMARY KEY,
+		last_sent_at TIMESTAMPTZ NOT NULL
+	)`)
+
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("error creating the report_state table: %w", err)
 	}
 
 	// Create the index for the uptime_checks table if it doesn't exist
@@ -179,4 +191,33 @@ func (s *Store) GetDailySummary(ctx context.Context) ([]DailySummary, error) {
 	}
 
 	return summaries, nil
+}
+
+func (s *Store) GetLastSentAt(ctx context.Context) (time.Time, error) {
+	var lastSent time.Time
+
+	err := s.db.QueryRowContext(ctx,
+		`SELECT last_sent_at FROM report_state WHERE report_name = 'daily_report'`,
+	).Scan(&lastSent)
+
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+
+	if err != nil {
+		return time.Time{}, fmt.Errorf("error getting last_sent_at: %w", err)
+	}
+	return lastSent, nil
+}
+
+func (s *Store) UpdateLastSentAt(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO report_state (report_name, last_sent_at)
+		VALUES ('daily_report', NOW())
+		ON CONFLICT (report_name) DO UPDATE SET last_sent_at = NOW()
+	`)
+	if err != nil {
+		return fmt.Errorf("error updating last_sent_at: %w", err)
+	}
+	return nil
 }

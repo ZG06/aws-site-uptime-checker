@@ -161,15 +161,30 @@ func main() {
 	checkTicker := time.NewTicker(*checkInterval)
 	defer checkTicker.Stop()
 
-	reportTicker := time.NewTicker(*reportInterval)
+	reportTicker := time.NewTicker(time.Minute)
 	defer reportTicker.Stop()
+
+	lastSent, err := store.GetLastSentAt(ctx)
+	if err != nil {
+		log.Printf("Failed to get last report timestamp: %v", err)
+		return
+	}
 
 	for {
 		select {
 		case <-checkTicker.C:
 			runCheckCycle(ctx, store, urls, client, method, *concurrency, lastUpStatus, appCfg.SNS_WEBSITE_STATUS_TOPIC_ARN, snsClient)
 		case <-reportTicker.C:
-			runDailyReport(ctx, store, appCfg.SNS_DAILY_REPORT_TOPIC_ARN, appCfg.S3_BUCKET, s3Client, snsClient)
+			if lastSent.IsZero() || time.Since(lastSent) >= *reportInterval {
+				if err := runDailyReport(ctx, store, appCfg.SNS_DAILY_REPORT_TOPIC_ARN, appCfg.S3_BUCKET, s3Client, snsClient); err != nil {
+					log.Printf("Failed to send daily report (will retry next tick): %v", err)
+				} else {
+					if err := store.UpdateLastSentAt(ctx); err != nil {
+						log.Printf("Report sent, but failed to persist timestamp: %v", err)
+					}
+					lastSent = time.Now()
+				}
+			}
 		case <-ctx.Done():
 			log.Println("Shutting down gracefully...")
 			return
@@ -316,18 +331,18 @@ func runCheckCycle(ctx context.Context, store *db.Store, urls []string, client *
 	}
 }
 
-func runDailyReport(ctx context.Context, store *db.Store, reportTopicARN, bucketName string, s3Client *s3.Client, snsClient *sns.Client) {
+func runDailyReport(ctx context.Context, store *db.Store, reportTopicARN, bucketName string, s3Client *s3.Client, snsClient *sns.Client) error {
 	report, err := store.GetDailySummary(ctx)
 	if err != nil {
-		log.Print(err)
-		return
+		return err
 	}
 
 	objectName := time.Now().UTC().Format("reports/2006-01-02.txt")
 
 	err = notify.PublishDailyReport(ctx, reportTopicARN, report, bucketName, objectName, s3Client, snsClient)
 	if err != nil {
-		log.Print(err)
-		return
+		return err
 	}
+
+	return nil
 }
