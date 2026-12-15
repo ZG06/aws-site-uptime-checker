@@ -26,7 +26,7 @@ AWS IAM was configured in accordance with the `Least-Privilege Permission Policy
 
 ### GitHub Repository Security
 
-The repository has `branch rules` enabled to prevent bugs from being pushed to the `main` branch. Before any changes and commited there, a pull request has to be created. It will test whether the `main.go` file builds without errors and allow the branchs to be merged.
+The repository has `branch rules` enabled to prevent broken code from being pushed directly to `main`. Before any changes are merged, a pull request must pass automated checks (`go test` and a Docker image build verification).
 
 ---
 
